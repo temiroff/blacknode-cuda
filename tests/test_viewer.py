@@ -1,6 +1,7 @@
 """Generic live Viewer node and managed Warp session tests."""
 from __future__ import annotations
 
+import base64
 import time
 
 import blacknode  # noqa: F401
@@ -28,6 +29,44 @@ def _pose_source():
         "protocol": "ros2",
         "topic": "/odom",
         "message_type": "nav_msgs/msg/Odometry",
+    }
+
+
+def _map_source():
+    return {
+        "kind": "blacknode.message-stream",
+        "schema_version": 1,
+        "stream_id": "topic-subscriber:/map",
+        "protocol": "ros2",
+        "topic": "/map",
+        "message_type": "nav_msgs/msg/OccupancyGrid",
+    }
+
+
+def _map_outputs(received=7, *, fresh=True):
+    return {
+        "running": True,
+        "message": {
+            "header": {"stamp": {"sec": received, "nanosec": 9}, "frame_id": "map"},
+            "info": {
+                "width": 3,
+                "height": 2,
+                "resolution": 0.5,
+                "origin": {
+                    "position": {"x": -1.0, "y": -0.5, "z": 0.0},
+                    "orientation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0},
+                },
+            },
+            "data": [-1, 0, 64, 65, 100, -1],
+        },
+        "status": {
+            "state": "ready" if fresh else "stale",
+            "source_fresh": fresh,
+            "received": received,
+            "last_message_time_ns": received * 1_000_000_000 + 9,
+            "error": "",
+        },
+        "received": received,
     }
 
 
@@ -283,6 +322,66 @@ def test_managed_depth_viewer_refreshes_late_camera_info():
 
 
 def test_editor_viewer_normalizes_stream_and_publishes_live_scene(monkeypatch):
+    viewer_runtime.stop_viewer()
+
+
+def test_map_viewer_renders_ros2_occupancy_grid_with_optional_robot_pose():
+    viewer_runtime.stop_viewer()
+
+    def reader(source):
+        return _pose_outputs(received=7, x=0.25, y=0.5) if source.get("topic") == "/odom" else _map_outputs()
+
+    result = _NODE_REGISTRY["MapViewer"]({
+        "action": "start",
+        "source": _map_source(),
+        "pose": _pose_source(),
+        "viewer_id": "deployed-map",
+        "mode": "editor",
+        "device": "cpu",
+        "__message_stream_reader__": reader,
+    })
+
+    occupancy = result["scene"]["occupancy"]
+    packed = base64.b64decode(occupancy["data"])
+    states = [
+        (packed[index >> 2] >> ((index & 3) * 2)) & 3
+        for index in range(6)
+    ]
+    assert result["running"] is True
+    assert result["live"] is True
+    assert result["scene"]["map_render_mode"] == "occupancy-texture"
+    assert result["scene"]["frame"] == "map"
+    assert result["scene"]["show_robot"] is True
+    assert result["scene"]["robot"]["x_m"] == 0.25
+    assert result["scene"]["robot"]["y_m"] == 0.5
+    assert occupancy["backend"] == "ros2"
+    assert occupancy["grid_width"] == 3
+    assert occupancy["grid_height"] == 2
+    assert occupancy["resolution_m"] == 0.5
+    assert occupancy["world_min_x"] == -1.0
+    assert occupancy["world_min_y"] == -0.5
+    assert occupancy["free_cells"] == 2
+    assert occupancy["occupied_cells"] == 2
+    assert states == [0, 1, 1, 2, 2, 0]
+    assert result["status"]["pose_fresh"] is True
+    viewer_runtime.stop_viewer()
+
+
+def test_map_viewer_still_renders_when_pose_is_not_connected():
+    viewer_runtime.stop_viewer()
+    result = _NODE_REGISTRY["MapViewer"]({
+        "action": "start",
+        "source": _map_source(),
+        "viewer_id": "map-only",
+        "mode": "editor",
+        "device": "cpu",
+        "__message_stream_reader__": lambda _source_value: _map_outputs(),
+    })
+
+    assert result["live"] is True
+    assert result["scene"]["show_robot"] is False
+    assert result["scene"]["robot"] == {}
+    assert result["status"]["pose_connected"] is False
     viewer_runtime.stop_viewer()
 
 

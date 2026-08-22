@@ -1,6 +1,7 @@
-"""Managed live point-cloud sessions for the generic Viewer node."""
+"""Managed live spatial-viewer sessions for point clouds and occupancy maps."""
 from __future__ import annotations
 
+import base64
 import math
 import threading
 import time
@@ -83,6 +84,74 @@ def _normalize_laser_scan(outputs: dict[str, Any], source: dict[str, Any]) -> di
         "ranges": clean_ranges,
         "intensities": list(message.get("intensities") or [])[:100_000],
     }
+
+
+def _normalize_occupancy_grid(
+    outputs: dict[str, Any],
+    source: dict[str, Any],
+) -> tuple[dict[str, Any], str]:
+    """Convert a ROS OccupancyGrid into the compact editor map texture."""
+    envelope = outputs.get("message") if isinstance(outputs.get("message"), dict) else {}
+    message = envelope.get("message") if isinstance(envelope.get("message"), dict) else envelope
+    info = message.get("info") if isinstance(message.get("info"), dict) else {}
+    origin = info.get("origin") if isinstance(info.get("origin"), dict) else {}
+    position = origin.get("position") if isinstance(origin.get("position"), dict) else {}
+    orientation = origin.get("orientation") if isinstance(origin.get("orientation"), dict) else {}
+    data = message.get("data") if isinstance(message.get("data"), list) else []
+    width = max(0, int(_finite(info.get("width"), 0.0)))
+    height = max(0, int(_finite(info.get("height"), 0.0)))
+    resolution = max(0.0, _finite(info.get("resolution"), 0.0))
+    cell_count = width * height
+    if not width or not height or resolution <= 0.0:
+        return {}, "OccupancyGrid metadata must include positive width, height, and resolution"
+    if len(data) < cell_count:
+        return {}, f"OccupancyGrid has {len(data):,} values for {cell_count:,} cells"
+
+    started = time.perf_counter()
+    packed = bytearray((cell_count + 3) // 4)
+    free_cells = 0
+    occupied_cells = 0
+    for index, raw_value in enumerate(data[:cell_count]):
+        value = int(_finite(raw_value, -1.0))
+        if value < 0:
+            state = 0
+        elif value >= 65:
+            state = 2
+            occupied_cells += 1
+        else:
+            state = 1
+            free_cells += 1
+        packed[index >> 2] |= state << ((index & 3) * 2)
+    encoded = base64.b64encode(packed).decode("ascii")
+    encode_ms = (time.perf_counter() - started) * 1000.0
+
+    header = message.get("header") if isinstance(message.get("header"), dict) else {}
+    stamp = header.get("stamp") if isinstance(header.get("stamp"), dict) else {}
+    source_time_ns = (
+        int(_finite(stamp.get("sec"), 0.0)) * 1_000_000_000
+        + int(_finite(stamp.get("nanosec"), 0.0))
+    )
+    status = outputs.get("status") if isinstance(outputs.get("status"), dict) else {}
+    return {
+        "kind": "blacknode.occupancy-grid",
+        "schema_version": 1,
+        "frame": str(header.get("frame_id") or "map").strip() or "map",
+        "topic": str(source.get("topic") or ""),
+        "message_type": str(source.get("message_type") or "nav_msgs/msg/OccupancyGrid"),
+        "source_time_ns": source_time_ns or int(status.get("last_message_time_ns") or 0),
+        "receive_time_ns": time.time_ns(),
+        "width": width,
+        "height": height,
+        "resolution_m": resolution,
+        "world_min_x": _finite(position.get("x"), 0.0),
+        "world_min_y": _finite(position.get("y"), 0.0),
+        "origin_yaw_rad": _quaternion_yaw(orientation),
+        "free_cells": free_cells,
+        "occupied_cells": occupied_cells,
+        "encoding": "u2-base64",
+        "data": encoded,
+        "encode_ms": encode_ms,
+    }, ""
 
 
 def _message_payload(value: Any) -> dict[str, Any]:
@@ -1139,6 +1208,211 @@ def _update_depth_session(session: dict[str, Any]) -> None:
     )
 
 
+def _occupancy_scene(
+    grid: dict[str, Any],
+    source_outputs: dict[str, Any],
+    pose: dict[str, Any],
+) -> dict[str, Any]:
+    width = int(grid["width"])
+    height = int(grid["height"])
+    resolution = float(grid["resolution_m"])
+    world_min_x = float(grid["world_min_x"])
+    world_min_y = float(grid["world_min_y"])
+    world_max_x = world_min_x + width * resolution
+    world_max_y = world_min_y + height * resolution
+    view_radius = max(
+        1.0,
+        max(
+            math.hypot(x, y)
+            for x in (world_min_x, world_max_x)
+            for y in (world_min_y, world_max_y)
+        ),
+    )
+    robot = ({
+        "x_m": float(pose.get("x_m") or 0.0),
+        "y_m": float(pose.get("y_m") or 0.0),
+        "yaw_rad": float(pose.get("yaw_rad") or 0.0),
+        "length_m": 0.25,
+        "width_m": 0.22,
+        "height_m": 0.08,
+    } if pose else {})
+    occupancy = {
+        "backend": "ros2",
+        "device": "",
+        "kernel_ms": 0.0,
+        "encode_ms": float(grid.get("encode_ms") or 0.0),
+        "rays": 0,
+        "grid_cells": width * height,
+        "grid_width": width,
+        "grid_height": height,
+        "free_cells": int(grid.get("free_cells") or 0),
+        "display_cells": int(grid.get("free_cells") or 0),
+        "occupied_cells": int(grid.get("occupied_cells") or 0),
+        "occupied_display_cells": int(grid.get("occupied_cells") or 0),
+        "display_limited": False,
+        "resolution_m": resolution,
+        "world_min_x": world_min_x,
+        "world_min_y": world_min_y,
+        "origin_yaw_rad": float(grid.get("origin_yaw_rad") or 0.0),
+        "fixed_origin": True,
+        "encoding": str(grid["encoding"]),
+        "data": str(grid["data"]),
+        "revision": int(source_outputs.get("received") or grid.get("source_time_ns") or 0),
+    }
+    return {
+        "kind": "blacknode.viewer-scene",
+        "schema_version": 1,
+        "primitive": "point-cloud",
+        "projection": "metric-xy",
+        "frame": str(grid.get("frame") or "map"),
+        "source_frame": str(grid.get("frame") or "map"),
+        "source_time_ns": int(grid.get("source_time_ns") or 0),
+        "receive_time_ns": int(grid.get("receive_time_ns") or 0),
+        "sequence": int(source_outputs.get("received") or 0),
+        "points": [],
+        "colors": [],
+        "current_points": [],
+        "current_colors": [],
+        "floor_points": [],
+        "floor_colors": [],
+        "occupied_points": [],
+        "occupied_colors": [],
+        "point_count": int(grid.get("free_cells") or 0) + int(grid.get("occupied_cells") or 0),
+        "current_point_count": 0,
+        "accumulated_scan_count": 1,
+        "display_count": width * height,
+        "floor_point_count": int(grid.get("free_cells") or 0),
+        "floor_display_count": int(grid.get("free_cells") or 0),
+        "occupied_point_count": int(grid.get("occupied_cells") or 0),
+        "occupied_display_count": int(grid.get("occupied_cells") or 0),
+        "map_render_mode": "occupancy-texture",
+        "show_robot": bool(pose),
+        "history_registered": bool(pose),
+        "history_paused": False,
+        "pose_source": str(pose.get("message_type") or "unconnected"),
+        "sensor": {
+            "x_m": float(pose.get("x_m") or 0.0),
+            "y_m": float(pose.get("y_m") or 0.0),
+            "yaw_rad": float(pose.get("yaw_rad") or 0.0),
+        },
+        "robot": robot,
+        "registration": {
+            "method": "ros2-occupancy-grid",
+            "tf_path": list(pose.get("tf_path") or []),
+        },
+        "view": {"radius_m": view_radius, "units": "meters"},
+        "animation": {
+            "enabled": False,
+            "show_rays": False,
+            "ray_trail_count": 0,
+            "pulse_hz": 0.0,
+            "accumulate_hits": False,
+        },
+        "device": "",
+        "kernel_ms": 0.0,
+        "occupancy": occupancy,
+    }
+
+
+def _update_occupancy_session(
+    session: dict[str, Any],
+    source_outputs: dict[str, Any],
+    source_status: dict[str, Any],
+) -> None:
+    source_fresh = bool(source_status.get("source_fresh"))
+    grid, grid_error = _normalize_occupancy_grid(source_outputs, session["source"])
+    if not source_fresh or not grid:
+        source_state = str(source_status.get("state") or "waiting")
+        error = str(source_status.get("error") or grid_error).strip()
+        session.update(
+            live=False,
+            status={
+                "kind": "blacknode.viewer-status",
+                "schema_version": 1,
+                "state": "stale" if source_state == "stale" else "waiting",
+                "source_fresh": False,
+                "received": int(source_outputs.get("received") or 0),
+                "error": error,
+            },
+            report=error or "MapViewer is waiting for a fresh OccupancyGrid message",
+        )
+        return
+
+    marker = (
+        int(grid.get("source_time_ns") or 0),
+        int(source_outputs.get("received") or 0),
+    )
+    if marker == session.get("source_marker") and session.get("scene"):
+        status = dict(session.get("status") or {})
+        status.update(state="ready", source_fresh=True, received=marker[1], error="")
+        session.update(live=True, status=status)
+        return
+
+    reader = session.get("source_reader")
+    if not callable(reader):
+        reader = _local_stream_reader
+    pose_source = session.get("pose_source") if isinstance(session.get("pose_source"), dict) else {}
+    pose: dict[str, Any] = {}
+    pose_error = ""
+    if pose_source:
+        try:
+            pose_outputs = reader(dict(pose_source))
+        except Exception as exc:
+            pose_outputs = {
+                "status": {
+                    "state": "unavailable",
+                    "source_fresh": False,
+                    "error": f"pose stream read failed ({type(exc).__name__}: {exc})",
+                }
+            }
+        if isinstance(pose_outputs, dict):
+            pose_status = pose_outputs.get("status") if isinstance(pose_outputs.get("status"), dict) else {}
+            if pose_status.get("source_fresh"):
+                pose, pose_error = _normalize_pose(
+                    pose_outputs,
+                    pose_source,
+                    int(grid.get("source_time_ns") or 0),
+                    float(session["options"].get("pose_sync_tolerance_s") or 0.25),
+                    str(session["options"].get("pose_parent_frame") or grid.get("frame") or "map"),
+                    str(session["options"].get("pose_child_frame") or "auto"),
+                    str(grid.get("frame") or "map"),
+                )
+            else:
+                pose_error = str(pose_status.get("error") or "Pose stream is not fresh")
+
+    scene = _occupancy_scene(grid, source_outputs, pose)
+    known_cells = int(scene["point_count"])
+    report = (
+        f"MapViewer rendered {known_cells:,} known cells from "
+        f"{grid.get('topic') or 'OccupancyGrid'}"
+    )
+    if pose_source and not pose:
+        report += f"; robot pose unavailable ({pose_error or 'waiting for pose'})"
+    session.update(
+        live=True,
+        scene=scene,
+        source_time_ns=int(grid.get("source_time_ns") or 0),
+        source_marker=marker,
+        status={
+            "kind": "blacknode.viewer-status",
+            "schema_version": 1,
+            "state": "ready",
+            "source_fresh": True,
+            "pose_connected": bool(pose_source),
+            "pose_fresh": bool(pose),
+            "pose_time_delta_seconds": pose.get("time_delta_seconds") if pose else None,
+            "received": marker[1],
+            "point_count": known_cells,
+            "current_point_count": 0,
+            "accumulated_scan_count": 1,
+            "history_paused": False,
+            "kernel_ms": 0.0,
+            "error": "",
+        },
+        report=report,
+    )
+
+
 def _update_session(session: dict[str, Any]) -> None:
     sensor_fusion = session.get("sensor_fusion") if isinstance(session.get("sensor_fusion"), dict) else {}
     if sensor_fusion and sensor_fusion.get("enabled", True):
@@ -1166,6 +1440,14 @@ def _update_session(session: dict[str, Any]) -> None:
         if isinstance(source_outputs.get("status"), dict)
         else {}
     )
+    message_type = str(session.get("source", {}).get("message_type") or "").lower()
+    message = source_outputs.get("message") if isinstance(source_outputs.get("message"), dict) else {}
+    message = message.get("message") if isinstance(message.get("message"), dict) else message
+    if message_type.endswith("/occupancygrid") or (
+        isinstance(message.get("info"), dict) and isinstance(message.get("data"), list)
+    ):
+        _update_occupancy_session(session, source_outputs, source_status)
+        return
     source_fresh = bool(source_status.get("source_fresh"))
     scan = _normalize_laser_scan(source_outputs, session["source"])
     if not source_fresh or not scan:

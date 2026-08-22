@@ -1,0 +1,111 @@
+{
+  "kind": "blacknode.workflow",
+  "schema_version": 1,
+  "name": "Deployed Robot Map",
+  "saved_at": "2026-08-12T00:00:00",
+  "entrypoint": {"node_id": "map_viewer", "port": "scene"},
+  "metadata": {
+    "template": true,
+    "description": "Select a paired compute device and its deployed physical robot, resolve the deployment map stream, subscribe to the live ROS 2 occupancy grid and transform tree, and render the robot on the map in the visual editor.",
+    "color": "#76b900",
+    "required_packages": ["blacknode-robot", "blacknode-ros2", "blacknode-cuda"],
+    "required_components": ["blacknode-robot/capabilities", "blacknode-ros2/topics", "blacknode-cuda/spatial-processing"]
+  },
+  "node_meta": {
+    "device": {
+      "id": "device",
+      "type": "ComputeDevice",
+      "params": {"device_id": "", "device_name": ""},
+      "pos": [40, 260],
+      "inputs": ["device_id", "device_name", "inspection"],
+      "outputs": ["configured", "inspection_available", "device", "inspection", "report"],
+      "input_types": {"device_id": "Text", "device_name": "Text", "inspection": "Dict"},
+      "output_types": {"configured": "Bool", "inspection_available": "Bool", "device": "Dict", "inspection": "Dict", "report": "Text"},
+      "input_defaults": {"device_id": "", "device_name": ""}
+    },
+    "robot": {
+      "id": "robot",
+      "type": "PhysicalRobot",
+      "params": {"robot_id": "", "robot_name": ""},
+      "pos": [330, 180],
+      "inputs": ["device", "inspection", "robot_id", "robot_name"],
+      "outputs": ["configured", "robot", "inspection", "report"],
+      "input_types": {"device": "Dict", "inspection": "Dict", "robot_id": "Text", "robot_name": "Text"},
+      "output_types": {"configured": "Bool", "robot": "Dict", "inspection": "Dict", "report": "Text"},
+      "input_defaults": {"robot_id": "", "robot_name": ""}
+    },
+    "deployment": {
+      "id": "deployment",
+      "type": "RobotDeployment",
+      "params": {"deployment_id": "", "deployment_name": ""},
+      "pos": [620, 180],
+      "inputs": ["robot", "inspection", "deployment_id", "deployment_name"],
+      "outputs": ["selected", "deployment", "inspection", "report"],
+      "input_types": {"robot": "Dict", "inspection": "Dict", "deployment_id": "Text", "deployment_name": "Text"},
+      "output_types": {"selected": "Bool", "deployment": "Dict", "inspection": "Dict", "report": "Text"},
+      "input_defaults": {"deployment_id": "", "deployment_name": ""}
+    },
+    "map_stream": {
+      "id": "map_stream",
+      "type": "RobotStream",
+      "params": {"capability": "map", "topic": "", "message_type": "nav_msgs/msg/OccupancyGrid"},
+      "pos": [900, 180],
+      "inputs": ["robot", "deployment", "inspection", "capability", "topic", "message_type"],
+      "outputs": ["available", "stream", "topic", "message_type", "report"],
+      "input_types": {"robot": "Dict", "deployment": "Dict", "inspection": "Dict", "capability": "Text", "topic": "Text", "message_type": "Text"},
+      "output_types": {"available": "Bool", "stream": "Dict", "topic": "Text", "message_type": "Text", "report": "Text"},
+      "input_defaults": {"capability": "", "topic": "", "message_type": ""}
+    },
+    "map_topic": {
+      "id": "map_topic",
+      "type": "ROS2",
+      "params": {"action": "start", "topic": "/map", "message_type": "nav_msgs/msg/OccupancyGrid", "transport": "message", "stream_options": {}, "node_name": "blacknode_deployed_map", "history": 1, "timeout": 10.0, "stale_after_seconds": 10.0, "qos": "transient_local"},
+      "pos": [1200, 120],
+      "inputs": ["trigger", "device", "action", "topic", "message_type", "transport", "stream_options", "node_name", "history", "timeout", "stale_after_seconds", "qos"],
+      "outputs": ["running", "message", "messages", "stream", "status", "received", "backend", "report"],
+      "input_types": {"trigger": "Any", "device": "Dict", "action": "Text", "topic": "Text", "message_type": "Text", "transport": "Text", "stream_options": "Dict", "node_name": "Text", "history": "Int", "timeout": "Float", "stale_after_seconds": "Float", "qos": "Text"},
+      "output_types": {"running": "Bool", "message": "Dict", "messages": "List", "stream": "Dict", "status": "Dict", "received": "Int", "backend": "Text", "report": "Text"},
+      "input_defaults": {"action": "status", "topic": "/scan", "message_type": "", "transport": "auto", "node_name": "blacknode_ros2_topic", "history": 10, "timeout": 10.0, "stale_after_seconds": 2.0, "qos": "sensor_data"},
+      "input_choices": {"action": ["once", "start", "status", "stop"], "transport": ["auto", "message", "image"], "qos": ["sensor_data", "reliable", "transient_local"]}
+    },
+    "transforms": {
+      "id": "transforms",
+      "type": "ROS2",
+      "params": {"action": "start", "topic": "/tf", "message_type": "tf2_msgs/msg/TFMessage", "transport": "message", "stream_options": {}, "node_name": "blacknode_deployed_map_tf", "history": 100, "timeout": 10.0, "stale_after_seconds": 2.0, "qos": "sensor_data"},
+      "pos": [900, 520],
+      "inputs": ["trigger", "device", "action", "topic", "message_type", "transport", "stream_options", "node_name", "history", "timeout", "stale_after_seconds", "qos"],
+      "outputs": ["running", "message", "messages", "stream", "status", "received", "backend", "report"],
+      "input_types": {"trigger": "Any", "device": "Dict", "action": "Text", "topic": "Text", "message_type": "Text", "transport": "Text", "stream_options": "Dict", "node_name": "Text", "history": "Int", "timeout": "Float", "stale_after_seconds": "Float", "qos": "Text"},
+      "output_types": {"running": "Bool", "message": "Dict", "messages": "List", "stream": "Dict", "status": "Dict", "received": "Int", "backend": "Text", "report": "Text"},
+      "input_defaults": {"action": "status", "topic": "/scan", "message_type": "", "transport": "auto", "node_name": "blacknode_ros2_topic", "history": 10, "timeout": 10.0, "stale_after_seconds": 2.0, "qos": "sensor_data"},
+      "input_choices": {"action": ["once", "start", "status", "stop"], "transport": ["auto", "message", "image"], "qos": ["sensor_data", "reliable", "transient_local"]}
+    },
+    "map_viewer": {
+      "id": "map_viewer",
+      "type": "MapViewer",
+      "params": {"action": "start", "viewer_id": "deployed_robot_map", "mode": "editor", "device": "cpu", "pose_parent_frame": "map", "pose_child_frame": "base_link", "fps": 15},
+      "pos": [1510, 230],
+      "inputs": ["action", "source", "pose", "pose_static", "pose_parent_frame", "pose_child_frame", "viewer_id", "mode", "device", "filter_min_m", "filter_max_m", "downsample_stride", "sensor_x_m", "sensor_y_m", "sensor_yaw_rad", "point_radius_m", "fps", "animate_scan", "show_rays", "accumulate_hits", "max_accumulated_points", "pulse_hz", "pose_sync_tolerance_s"],
+      "outputs": ["running", "live", "scene", "status", "viewer", "report"],
+      "input_types": {"action": "Text", "source": "Dict", "pose": "Dict", "pose_static": "Dict", "pose_parent_frame": "Text", "pose_child_frame": "Text", "viewer_id": "Text", "mode": "Text", "device": "Text", "filter_min_m": "Float", "filter_max_m": "Float", "downsample_stride": "Int", "sensor_x_m": "Float", "sensor_y_m": "Float", "sensor_yaw_rad": "Float", "point_radius_m": "Float", "fps": "Int", "animate_scan": "Bool", "show_rays": "Bool", "accumulate_hits": "Bool", "max_accumulated_points": "Int", "pulse_hz": "Float", "pose_sync_tolerance_s": "Float"},
+      "output_types": {"running": "Bool", "live": "Bool", "scene": "Dict", "status": "Dict", "viewer": "Dict", "report": "Text"},
+      "input_defaults": {"action": "status", "pose_parent_frame": "odom", "pose_child_frame": "auto", "viewer_id": "map_viewer", "mode": "editor", "device": "cuda:0", "filter_min_m": 0.1, "filter_max_m": 12.0, "downsample_stride": 1, "sensor_x_m": 0.0, "sensor_y_m": 0.0, "sensor_yaw_rad": 0.0, "point_radius_m": 0.025, "fps": 30, "animate_scan": true, "show_rays": true, "accumulate_hits": true, "max_accumulated_points": 50000, "pulse_hz": 1.0, "pose_sync_tolerance_s": 0.25},
+      "input_choices": {"action": ["status", "start", "clear", "pause", "resume", "stop"], "mode": ["editor", "device"], "device": ["cuda:0", "cpu"]}
+    }
+  },
+  "edges": [
+    {"from": "device", "from_port": "device", "to": "robot", "to_port": "device"},
+    {"from": "device", "from_port": "inspection", "to": "robot", "to_port": "inspection"},
+    {"from": "robot", "from_port": "robot", "to": "deployment", "to_port": "robot"},
+    {"from": "robot", "from_port": "inspection", "to": "deployment", "to_port": "inspection"},
+    {"from": "robot", "from_port": "robot", "to": "map_stream", "to_port": "robot"},
+    {"from": "deployment", "from_port": "deployment", "to": "map_stream", "to_port": "deployment"},
+    {"from": "deployment", "from_port": "inspection", "to": "map_stream", "to_port": "inspection"},
+    {"from": "device", "from_port": "device", "to": "map_topic", "to_port": "device"},
+    {"from": "map_stream", "from_port": "topic", "to": "map_topic", "to_port": "topic"},
+    {"from": "map_stream", "from_port": "message_type", "to": "map_topic", "to_port": "message_type"},
+    {"from": "device", "from_port": "device", "to": "transforms", "to_port": "device"},
+    {"from": "map_topic", "from_port": "stream", "to": "map_viewer", "to_port": "source"},
+    {"from": "transforms", "from_port": "stream", "to": "map_viewer", "to_port": "pose"}
+  ]
+}

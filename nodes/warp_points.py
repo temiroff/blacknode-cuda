@@ -856,7 +856,10 @@ def fusion_viewer(ctx: dict) -> dict:
     name="MapViewer",
     component="spatial-processing",
     category=_CATEGORY,
-    description="Render robot pose, occupancy, free-space floor, and accumulated spatial-map data.",
+    description=(
+        "Render ROS 2 occupancy grids or accumulated spatial-map data with "
+        "free-space floor and an optional robot pose."
+    ),
     inputs={
         **_VIEWER_ACTION_INPUT,
         "source": Dict,
